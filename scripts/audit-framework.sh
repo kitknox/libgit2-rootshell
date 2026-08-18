@@ -1,0 +1,100 @@
+#!/bin/bash
+set -euo pipefail
+
+FRAMEWORK_PATH="${1:-}"
+[[ -n "$FRAMEWORK_PATH" ]] || {
+    echo "usage: $0 /path/to/libgit2.xcframework" >&2
+    exit 2
+}
+[[ -f "$FRAMEWORK_PATH/Info.plist" ]] || {
+    echo "error: invalid XCFramework" >&2
+    exit 1
+}
+
+EXPECTED_SLICES=(
+    "ios-arm64:arm64"
+    "ios-arm64-simulator:arm64"
+    "ios-arm64_x86_64-maccatalyst:arm64 x86_64"
+    "xros-arm64:arm64"
+    "xros-arm64-simulator:arm64"
+)
+EXPECTED_SYMBOLS=(
+    git_error_set_str
+    git_libgit2_init
+    git_libgit2_shutdown
+    git_libgit2_version
+    git_repository_open
+    git_transport_register
+)
+
+reference_headers=""
+for expected_slice in "${EXPECTED_SLICES[@]}"; do
+    slice="${expected_slice%%:*}"
+    expected_archs="${expected_slice#*:}"
+    framework="$FRAMEWORK_PATH/$slice/libgit2.framework"
+    library="$framework/libgit2"
+
+    [[ -f "$library" ]] || { echo "error: missing static library in $slice" >&2; exit 1; }
+    [[ -f "$framework/Headers/git2.h" ]] || { echo "error: missing git2.h in $slice" >&2; exit 1; }
+    [[ -f "$framework/Headers/git2/sys/errors.h" ]] || { echo "error: missing sys/errors.h in $slice" >&2; exit 1; }
+    [[ -f "$framework/Headers/git2/sys/transport.h" ]] || { echo "error: missing sys/transport.h in $slice" >&2; exit 1; }
+    [[ -f "$framework/Modules/module.modulemap" ]] || { echo "error: missing module map in $slice" >&2; exit 1; }
+    [[ ! -e "$FRAMEWORK_PATH/$slice/Headers/module.modulemap" ]] || {
+        echo "error: flat library-style module map remains in $slice" >&2
+        exit 1
+    }
+
+    if [[ "$slice" == *-maccatalyst ]]; then
+        [[ -L "$framework/Versions/Current" ]] || {
+            echo "error: Catalyst framework is not versioned" >&2
+            exit 1
+        }
+        [[ -f "$framework/Versions/Current/Resources/Info.plist" ]] || {
+            echo "error: missing Catalyst Info.plist" >&2
+            exit 1
+        }
+    else
+        [[ -f "$framework/Info.plist" ]] || {
+            echo "error: missing framework Info.plist in $slice" >&2
+            exit 1
+        }
+    fi
+
+    actual_archs="$(lipo -archs "$library")"
+    for arch in $expected_archs; do
+        [[ " $actual_archs " == *" $arch "* ]] || {
+            echo "error: $slice missing $arch" >&2
+            exit 1
+        }
+    done
+
+    symbols="$(nm -gU "$library" 2>/dev/null || true)"
+    for symbol in "${EXPECTED_SYMBOLS[@]}"; do
+        grep -q " _${symbol}$" <<<"$symbols" || {
+            echo "error: $slice does not export $symbol" >&2
+            exit 1
+        }
+    done
+
+    grep -q '#define LIBGIT2_VERSION           "1.9.0"' "$framework/Headers/git2/version.h" || {
+        echo "error: unexpected libgit2 version in $slice" >&2
+        exit 1
+    }
+
+    if [[ -z "$reference_headers" ]]; then
+        reference_headers="$framework/Headers"
+    else
+        diff -qr "$reference_headers" "$framework/Headers" >/dev/null || {
+            echo "error: headers differ in $slice" >&2
+            exit 1
+        }
+    fi
+done
+
+slice_count="$(find "$FRAMEWORK_PATH" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
+[[ "$slice_count" == "5" ]] || {
+    echo "error: expected 5 slices, found $slice_count" >&2
+    exit 1
+}
+
+echo "libgit2 XCFramework audit passed"
