@@ -36,6 +36,7 @@ for expected_slice in "${EXPECTED_SLICES[@]}"; do
 
     [[ -f "$library" ]] || { echo "error: missing static library in $slice" >&2; exit 1; }
     [[ -f "$framework/Headers/git2.h" ]] || { echo "error: missing git2.h in $slice" >&2; exit 1; }
+    [[ -f "$framework/Headers/libgit2.h" ]] || { echo "error: missing umbrella header in $slice" >&2; exit 1; }
     [[ -f "$framework/Headers/git2/sys/errors.h" ]] || { echo "error: missing sys/errors.h in $slice" >&2; exit 1; }
     [[ -f "$framework/Headers/git2/sys/transport.h" ]] || { echo "error: missing sys/transport.h in $slice" >&2; exit 1; }
     [[ -f "$framework/Modules/module.modulemap" ]] || { echo "error: missing module map in $slice" >&2; exit 1; }
@@ -84,6 +85,10 @@ for expected_slice in "${EXPECTED_SLICES[@]}"; do
         echo "error: unqualified git2 header import remains in $slice" >&2
         exit 1
     fi
+    if rg -n '^\s*#\s*include\s*"' "$framework/Headers" >/dev/null; then
+        echo "error: quoted framework header import remains in $slice" >&2
+        exit 1
+    fi
 
     if [[ -z "$reference_headers" ]]; then
         reference_headers="$framework/Headers"
@@ -100,5 +105,26 @@ slice_count="$(find "$FRAMEWORK_PATH" -mindepth 1 -maxdepth 1 -type d | wc -l | 
     echo "error: expected 5 slices, found $slice_count" >&2
     exit 1
 }
+
+smoke_root="$(mktemp -d "${TMPDIR:-/tmp}/libgit2-module-audit.XXXXXX")"
+trap 'rm -rf "$smoke_root"' EXIT
+printf '%s\n' \
+    '#include <libgit2/git2.h>' \
+    '#include <libgit2/git2/sys/errors.h>' \
+    '#include <libgit2/git2/sys/transport.h>' \
+    'int main(void) { return git_libgit2_features(); }' \
+    > "$smoke_root/module-smoke.c"
+xcrun --sdk iphonesimulator clang \
+    -target "arm64-apple-ios18.0-simulator" \
+    -fmodules \
+    -fmodules-cache-path="$smoke_root/module-cache" \
+    -F "$FRAMEWORK_PATH/ios-arm64-simulator" \
+    -Werror=non-modular-include-in-framework-module \
+    -Werror=quoted-include-in-framework-header \
+    -Werror=incomplete-umbrella \
+    -Wno-documentation-deprecated-sync \
+    -fsyntax-only "$smoke_root/module-smoke.c"
+rm -rf "$smoke_root"
+trap - EXIT
 
 echo "libgit2 XCFramework audit passed"

@@ -1,14 +1,5 @@
 framework module libgit2 {
-    header "git2.h"
+    umbrella header "libgit2.h"
     export *
-
-    module sys_transport {
-        header "git2/sys/transport.h"
-        export *
-    }
-
-    module sys_errors {
-        header "git2/sys/errors.h"
-        export *
-    }
+    module * { export * }
 }

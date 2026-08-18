@@ -124,12 +124,24 @@ stage_framework() {
         cp "$FRAMEWORK_INFO_PLIST" "$framework/Info.plist"
     fi
 
-    # Public libgit2 headers include siblings as <git2/...>. Framework
-    # consumers only receive a -F search path, so qualify those imports with
-    # the framework module name while leaving the API declarations unchanged.
+    # Framework consumers only receive a -F search path. Normalize every
+    # libgit2-to-libgit2 import to a framework-qualified angle include while
+    # leaving API declarations unchanged.
     while IFS= read -r -d '' header; do
-        perl -pi -e 's{^(\s*#\s*include\s*[<"])git2/}{$1libgit2/git2/}' "$header"
+        perl -pi -e '
+            s{^(\s*#\s*include\s*)"libgit2/git2/([^"]+)"}{$1<libgit2/git2/$2>};
+            s{^(\s*#\s*include\s*)"git2/([^"]+)"}{$1<libgit2/git2/$2>};
+            s{^(\s*#\s*include\s*)"([^"]+)"}{$1<libgit2/git2/$2>};
+        ' "$header"
     done < <(find -H "$framework/Headers" -type f -name '*.h' -print0)
+
+    {
+        printf '%s\n' '#include <libgit2/git2.h>'
+        while IFS= read -r public_header; do
+            relative_header="${public_header#"$framework/Headers/"}"
+            printf '#include <libgit2/%s>\n' "$relative_header"
+        done < <(find -H "$framework/Headers/git2" -type f -name '*.h' -print | sort)
+    } > "$framework/Headers/libgit2.h"
 
     printf '%s\n' "$framework"
 }
