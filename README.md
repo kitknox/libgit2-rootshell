@@ -9,7 +9,7 @@ does not automatically track later upstream changes.
   [`885ad64e444de9479043c0ebb2d1c9e02a9e750c`](https://github.com/libgit2/libgit2/commit/885ad64e444de9479043c0ebb2d1c9e02a9e750c)
 - Reported libgit2 version: 1.9.0
 - Swift product and Clang module: `libgit2`
-- Package release: `0.1.2`
+- Package release: `0.1.3`
 
 The Apple build preserves rootshell's existing configuration: libgit2 is a
 static library, HTTPS uses SecureTransport, compression and regular-expression
@@ -28,13 +28,13 @@ instead of merging them into another static library's flat header directory.
 
 ## Swift Package Manager
 
-Add this repository with an exact dependency on `0.1.2`, then link the
+Add this repository with an exact dependency on `0.1.3`, then link the
 `libgit2` product:
 
 ```swift
 .package(
     url: "https://github.com/kitknox/libgit2-rootshell.git",
-    exact: "0.1.2"
+    exact: "0.1.3"
 )
 ```
 
@@ -57,7 +57,7 @@ and release notes remain under the ignored `.build` directory.
 Release maintainers publish a clean build with:
 
 ```bash
-./scripts/release.sh v0.1.2
+./scripts/release.sh v0.1.3
 ```
 
 The release script checks out the tested upstream revision in a detached

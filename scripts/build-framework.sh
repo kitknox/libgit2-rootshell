@@ -136,11 +136,10 @@ stage_framework() {
     done < <(find -H "$framework/Headers" -type f -name '*.h' -print0)
 
     {
-        printf '%s\n' '#include <libgit2/git2.h>'
-        while IFS= read -r public_header; do
-            relative_header="${public_header#"$framework/Headers/"}"
-            printf '#include <libgit2/%s>\n' "$relative_header"
-        done < <(find -H "$framework/Headers/git2" -type f -name '*.h' -print | sort)
+        printf '%s\n' \
+            '#include <libgit2/git2.h>' \
+            '#include <libgit2/git2/sys/errors.h>' \
+            '#include <libgit2/git2/sys/transport.h>'
     } > "$framework/Headers/libgit2.h"
 
     printf '%s\n' "$framework"

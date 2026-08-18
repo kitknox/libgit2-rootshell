@@ -114,6 +114,11 @@ printf '%s\n' \
     '#include <libgit2/git2/sys/transport.h>' \
     'int main(void) { return git_libgit2_features(); }' \
     > "$smoke_root/module-smoke.c"
+printf '%s\n' \
+    'import libgit2' \
+    'var iterator: OpaquePointer?' \
+    '_ = git_reference_iterator_new(&iterator, nil)' \
+    > "$smoke_root/importer-smoke.swift"
 xcrun --sdk iphonesimulator clang \
     -target "arm64-apple-ios18.0-simulator" \
     -fmodules \
@@ -124,6 +129,11 @@ xcrun --sdk iphonesimulator clang \
     -Werror=incomplete-umbrella \
     -Wno-documentation-deprecated-sync \
     -fsyntax-only "$smoke_root/module-smoke.c"
+xcrun --sdk iphonesimulator swiftc \
+    -target "arm64-apple-ios18.0-simulator" \
+    -module-cache-path "$smoke_root/swift-module-cache" \
+    -F "$FRAMEWORK_PATH/ios-arm64-simulator" \
+    -typecheck "$smoke_root/importer-smoke.swift"
 rm -rf "$smoke_root"
 trap - EXIT
 
