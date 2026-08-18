@@ -20,7 +20,7 @@ MIN_XROS_VERSION="26.0"
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
 
-for command_name in cmake ditto git lipo nm plutil swift xcodebuild xcrun; do
+for command_name in cmake ditto git lipo nm perl plutil rg swift xcodebuild xcrun; do
     command -v "$command_name" >/dev/null || die "$command_name not found"
 done
 
@@ -123,6 +123,13 @@ stage_framework() {
         cp "$MODULE_MAP" "$framework/Modules/module.modulemap"
         cp "$FRAMEWORK_INFO_PLIST" "$framework/Info.plist"
     fi
+
+    # Public libgit2 headers include siblings as <git2/...>. Framework
+    # consumers only receive a -F search path, so qualify those imports with
+    # the framework module name while leaving the API declarations unchanged.
+    while IFS= read -r -d '' header; do
+        perl -pi -e 's{^(\s*#\s*include\s*[<"])git2/}{$1libgit2/git2/}' "$header"
+    done < <(find -H "$framework/Headers" -type f -name '*.h' -print0)
 
     printf '%s\n' "$framework"
 }

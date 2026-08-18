@@ -80,6 +80,10 @@ for expected_slice in "${EXPECTED_SLICES[@]}"; do
         echo "error: unexpected libgit2 version in $slice" >&2
         exit 1
     }
+    if rg -n '^\s*#\s*include\s*[<"]git2/' "$framework/Headers" >/dev/null; then
+        echo "error: unqualified git2 header import remains in $slice" >&2
+        exit 1
+    fi
 
     if [[ -z "$reference_headers" ]]; then
         reference_headers="$framework/Headers"
