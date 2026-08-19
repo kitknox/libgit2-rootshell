@@ -14,8 +14,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "libgit2",
-            url: "https://github.com/kitknox/libgit2-rootshell/releases/download/v0.1.3/libgit2.xcframework.zip",
-            checksum: "a82a66067e37bdac2083327cc4e23b45c21e0fa25a2584933db0e5edef2b5ee5"
+            url: "https://github.com/kitknox/libgit2-rootshell/releases/download/v0.1.4/libgit2.xcframework.zip",
+            checksum: "e0411980e1f68c8c17631f6aa4734837ed556752ba955213a17d99a3c2db18e6"
         ),
     ]
 )
