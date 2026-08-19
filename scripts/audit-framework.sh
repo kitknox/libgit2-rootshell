@@ -31,6 +31,28 @@ reference_headers=""
 for expected_slice in "${EXPECTED_SLICES[@]}"; do
     slice="${expected_slice%%:*}"
     expected_archs="${expected_slice#*:}"
+    case "$slice" in
+        ios-arm64)
+            expected_platform="iPhoneOS"
+            expected_minimum_os="18.0"
+            ;;
+        ios-arm64-simulator)
+            expected_platform="iPhoneSimulator"
+            expected_minimum_os="18.0"
+            ;;
+        ios-arm64_x86_64-maccatalyst)
+            expected_platform="MacOSX"
+            expected_minimum_os="18.0"
+            ;;
+        xros-arm64)
+            expected_platform="XROS"
+            expected_minimum_os="26.0"
+            ;;
+        xros-arm64-simulator)
+            expected_platform="XRSimulator"
+            expected_minimum_os="26.0"
+            ;;
+    esac
     framework="$FRAMEWORK_PATH/$slice/libgit2.framework"
     library="$framework/libgit2"
 
@@ -50,16 +72,32 @@ for expected_slice in "${EXPECTED_SLICES[@]}"; do
             echo "error: Catalyst framework is not versioned" >&2
             exit 1
         }
-        [[ -f "$framework/Versions/Current/Resources/Info.plist" ]] || {
+        info_plist="$framework/Versions/Current/Resources/Info.plist"
+        [[ -f "$info_plist" ]] || {
             echo "error: missing Catalyst Info.plist" >&2
             exit 1
         }
     else
-        [[ -f "$framework/Info.plist" ]] || {
+        info_plist="$framework/Info.plist"
+        [[ -f "$info_plist" ]] || {
             echo "error: missing framework Info.plist in $slice" >&2
             exit 1
         }
     fi
+    plutil -lint "$info_plist" >/dev/null || {
+        echo "error: invalid framework Info.plist in $slice" >&2
+        exit 1
+    }
+    actual_platform="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$info_plist")"
+    actual_minimum_os="$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$info_plist")"
+    [[ "$actual_platform" == "$expected_platform" ]] || {
+        echo "error: $slice supports $actual_platform, expected $expected_platform" >&2
+        exit 1
+    }
+    [[ "$actual_minimum_os" == "$expected_minimum_os" ]] || {
+        echo "error: $slice minimum OS is $actual_minimum_os, expected $expected_minimum_os" >&2
+        exit 1
+    }
 
     actual_archs="$(lipo -archs "$library")"
     for arch in $expected_archs; do

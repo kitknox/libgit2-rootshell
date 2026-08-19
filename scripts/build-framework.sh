@@ -100,7 +100,10 @@ stage_framework() {
     local archive="$1"
     local headers="$2"
     local stage_name="$3"
+    local supported_platform="$4"
+    local minimum_os_version="$5"
     local framework="$FRAMEWORK_ROOT/$stage_name/libgit2.framework"
+    local info_plist
 
     rm -rf "$framework"
     if [[ "$stage_name" == *-maccatalyst ]]; then
@@ -110,7 +113,8 @@ stage_framework() {
         cp "$archive" "$framework/Versions/A/libgit2"
         cp -R "$headers/." "$framework/Versions/A/Headers/"
         cp "$MODULE_MAP" "$framework/Versions/A/Modules/module.modulemap"
-        cp "$FRAMEWORK_INFO_PLIST" "$framework/Versions/A/Resources/Info.plist"
+        info_plist="$framework/Versions/A/Resources/Info.plist"
+        cp "$FRAMEWORK_INFO_PLIST" "$info_plist"
         ln -s A "$framework/Versions/Current"
         ln -s Versions/Current/libgit2 "$framework/libgit2"
         ln -s Versions/Current/Headers "$framework/Headers"
@@ -121,8 +125,15 @@ stage_framework() {
         cp "$archive" "$framework/libgit2"
         cp -R "$headers/." "$framework/Headers/"
         cp "$MODULE_MAP" "$framework/Modules/module.modulemap"
-        cp "$FRAMEWORK_INFO_PLIST" "$framework/Info.plist"
+        info_plist="$framework/Info.plist"
+        cp "$FRAMEWORK_INFO_PLIST" "$info_plist"
     fi
+
+    /usr/libexec/PlistBuddy -c 'Delete :CFBundleSupportedPlatforms' "$info_plist" >/dev/null 2>&1 || true
+    /usr/libexec/PlistBuddy -c 'Delete :MinimumOSVersion' "$info_plist" >/dev/null 2>&1 || true
+    /usr/libexec/PlistBuddy -c 'Add :CFBundleSupportedPlatforms array' "$info_plist"
+    /usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms:0 string $supported_platform" "$info_plist"
+    /usr/libexec/PlistBuddy -c "Add :MinimumOSVersion string $minimum_os_version" "$info_plist"
 
     # Framework consumers only receive a -F search path. Normalize every
     # libgit2-to-libgit2 import to a framework-qualified angle include while
@@ -161,11 +172,11 @@ mkdir -p "$catalyst_install/lib" "$catalyst_install/include"
 lipo -create "$SLICE_ROOT/catalyst-arm64/install/lib/libgit2.a" "$SLICE_ROOT/catalyst-x86_64/install/lib/libgit2.a" -output "$catalyst_install/lib/libgit2.a"
 cp -R "$SLICE_ROOT/catalyst-arm64/install/include/." "$catalyst_install/include/"
 
-ios_framework="$(stage_framework "$SLICE_ROOT/ios-arm64/install/lib/libgit2.a" "$SLICE_ROOT/ios-arm64/install/include" ios-arm64)"
-simulator_framework="$(stage_framework "$SLICE_ROOT/ios-arm64-simulator/install/lib/libgit2.a" "$SLICE_ROOT/ios-arm64-simulator/install/include" ios-arm64-simulator)"
-catalyst_framework="$(stage_framework "$catalyst_install/lib/libgit2.a" "$catalyst_install/include" ios-arm64_x86_64-maccatalyst)"
-xros_framework="$(stage_framework "$SLICE_ROOT/xros-arm64/install/lib/libgit2.a" "$SLICE_ROOT/xros-arm64/install/include" xros-arm64)"
-xros_simulator_framework="$(stage_framework "$SLICE_ROOT/xros-arm64-simulator/install/lib/libgit2.a" "$SLICE_ROOT/xros-arm64-simulator/install/include" xros-arm64-simulator)"
+ios_framework="$(stage_framework "$SLICE_ROOT/ios-arm64/install/lib/libgit2.a" "$SLICE_ROOT/ios-arm64/install/include" ios-arm64 iPhoneOS "$MIN_IOS_VERSION")"
+simulator_framework="$(stage_framework "$SLICE_ROOT/ios-arm64-simulator/install/lib/libgit2.a" "$SLICE_ROOT/ios-arm64-simulator/install/include" ios-arm64-simulator iPhoneSimulator "$MIN_IOS_VERSION")"
+catalyst_framework="$(stage_framework "$catalyst_install/lib/libgit2.a" "$catalyst_install/include" ios-arm64_x86_64-maccatalyst MacOSX "$MIN_CATALYST_VERSION")"
+xros_framework="$(stage_framework "$SLICE_ROOT/xros-arm64/install/lib/libgit2.a" "$SLICE_ROOT/xros-arm64/install/include" xros-arm64 XROS "$MIN_XROS_VERSION")"
+xros_simulator_framework="$(stage_framework "$SLICE_ROOT/xros-arm64-simulator/install/lib/libgit2.a" "$SLICE_ROOT/xros-arm64-simulator/install/include" xros-arm64-simulator XRSimulator "$MIN_XROS_VERSION")"
 
 info "Creating libgit2.xcframework"
 xcodebuild -create-xcframework -framework "$ios_framework" -framework "$simulator_framework" -framework "$catalyst_framework" -framework "$xros_framework" -framework "$xros_simulator_framework" -output "$OUT_DIR"
