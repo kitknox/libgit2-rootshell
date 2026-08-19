@@ -56,7 +56,7 @@ git cat-file -e "$expected_source_revision^{commit}"
 temp_root="$(mktemp -d "${TMPDIR:-/tmp}/libgit2-rootshell-release.XXXXXX")"
 git worktree add --detach "$temp_root/source" "$expected_source_revision"
 
-LIBGIT2_SOURCE_DIR="$temp_root/source" "$repo_root/scripts/build-framework.sh"
+LIBGIT2_SOURCE_DIR="$temp_root/source" LIBGIT2_FRAMEWORK_VERSION="${version#v}" "$repo_root/scripts/build-framework.sh"
 
 asset="$repo_root/.build/libgit2.xcframework.zip"
 release_notes="$repo_root/.build/release.md"
