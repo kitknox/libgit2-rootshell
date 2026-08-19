@@ -39,7 +39,7 @@ for expected_slice in "${EXPECTED_SLICES[@]}"; do
     [[ -f "$headers/libgit2/libgit2.h" ]] || { echo "error: missing umbrella header in $slice" >&2; exit 1; }
     [[ -f "$headers/libgit2/git2/sys/errors.h" ]] || { echo "error: missing sys/errors.h in $slice" >&2; exit 1; }
     [[ -f "$headers/libgit2/git2/sys/transport.h" ]] || { echo "error: missing sys/transport.h in $slice" >&2; exit 1; }
-    [[ -f "$headers/module.modulemap" ]] || { echo "error: missing module map in $slice" >&2; exit 1; }
+    [[ -f "$headers/libgit2/module.modulemap" ]] || { echo "error: missing namespaced module map in $slice" >&2; exit 1; }
     [[ ! -d "$slice_path/libgit2.framework" ]] || { echo "error: static library is wrapped in a framework in $slice" >&2; exit 1; }
 
     record_index=""

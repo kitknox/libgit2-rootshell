@@ -103,7 +103,7 @@ stage_headers() {
     rm -rf "$staged_headers"
     mkdir -p "$staged_headers/libgit2"
     cp -R "$headers/." "$staged_headers/libgit2/"
-    cp "$MODULE_MAP" "$staged_headers/module.modulemap"
+    cp "$MODULE_MAP" "$staged_headers/libgit2/module.modulemap"
 
     # Preserve rootshell's framework-qualified includes while exposing them
     # through an ordinary header search path for the static library target.
