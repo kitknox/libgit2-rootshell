@@ -1431,17 +1431,20 @@ int git_config_parse_int64(int64_t *out, const char *value)
 	switch (*num_end) {
 	case 'g':
 	case 'G':
-		num *= 1024;
+		if (git__multiply_int64_overflow(&num, num, 1024))
+			goto fail_parse;
 		/* fallthrough */
 
 	case 'm':
 	case 'M':
-		num *= 1024;
+		if (git__multiply_int64_overflow(&num, num, 1024))
+			goto fail_parse;
 		/* fallthrough */
 
 	case 'k':
 	case 'K':
-		num *= 1024;
+		if (git__multiply_int64_overflow(&num, num, 1024))
+			goto fail_parse;
 
 		/* check that that there are no more characters after the
 		 * given modifier suffix */
@@ -1527,6 +1530,15 @@ int git_config__normalize_name(const char *in, char **out)
 	/* Validate and downcase up to first dot and after last dot */
 	if (normalize_section(name, fdot) < 0 ||
 	    normalize_section(ldot + 1, NULL) < 0)
+		goto invalid;
+
+	/*
+	 * A variable name has to begin with a letter. git refuses to parse
+	 * a config file that contains one that does not, so accepting it
+	 * here lets us write a file that git cannot read at all. A section
+	 * name has no such restriction.
+	 */
+	if (!git__isalpha(ldot[1]))
 		goto invalid;
 
 	/* If there is a middle range, make sure it doesn't have newlines */

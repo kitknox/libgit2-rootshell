@@ -52,6 +52,7 @@ struct git_index {
 
 	git_vector names;
 	git_vector reuc;
+	git_vector extensions;
 
 	git_vector_cmp entries_cmp_path;
 	git_vector_cmp entries_search;
@@ -191,6 +192,22 @@ extern int git_indexwriter_init_for_operation(
 	git_indexwriter *writer,
 	git_repository *repo,
 	unsigned int *checkout_strategy);
+
+/*
+ * Whether optional index locks (and therefore opportunistic writes, like
+ * refreshing the index's stat information) are enabled. This is true
+ * unless the repository was opened with `GIT_REPOSITORY_OPEN_FROM_ENV`
+ * and `GIT_OPTIONAL_LOCKS` is set to a false value; an unparseable value
+ * is treated as true.
+ */
+extern bool git_index__optional_locks_enabled(git_repository *repo);
+
+/*
+ * Write the index, but only if it has not been modified on disk since it
+ * was last read (or written). Returns `GIT_ELOCKED` if the index is locked
+ * by another process and `GIT_EMODIFIED` if it was changed on disk.
+ */
+extern int git_index__write_if_unmodified(git_index *index);
 
 /* Write the index and unlock it. */
 extern int git_indexwriter_commit(git_indexwriter *writer);

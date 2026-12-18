@@ -166,6 +166,44 @@ typedef enum {
 	GIT_INDEX_ADD_CHECK_PATHSPEC = (1u << 2)
 } git_index_add_option_t;
 
+/**
+ * Controls whether an operation that compares the index to the working
+ * directory (for example, a diff or a status) will update the stat
+ * information in the index when it finds a file whose stat information
+ * differs from the index but whose contents are unchanged.
+ *
+ * Updating this cached stat information (a "refresh") avoids having to
+ * re-read and re-hash the file's contents on a subsequent comparison.
+ */
+typedef enum {
+	/**
+	 * The default behavior is to make a best-effort attempt to
+	 * update the index; if the repository was opened with
+	 * `git_repository_open_from_env` then this can be disabled
+	 * with the `GIT_OPTIONAL_LOCKS` environment variable.
+	 */
+	GIT_INDEX_UPDATE_DEFAULT = 0,
+
+	/** Never update the index; leave the index untouched. */
+	GIT_INDEX_UPDATE_NONE = 1,
+
+	/**
+	 * Update the index opportunistically. The index will only be
+	 * updated if it is backed by a file on disk, has no unsaved
+	 * changes, can be locked immediately, and has not been modified
+	 * on disk since it was read. Any failure to update the index is
+	 * ignored and does not cause the operation to fail.
+	 */
+	GIT_INDEX_UPDATE_BEST_EFFORT = 2,
+
+	/**
+	 * Always update the index; a failure to update the index (for
+	 * example, because it is locked by another process) will cause
+	 * the operation to fail.
+	 */
+	GIT_INDEX_UPDATE_REQUIRED = 3
+} git_index_update_t;
+
 /** Git index stage states */
 typedef enum {
 	/**
@@ -938,6 +976,48 @@ GIT_EXTERN(int) git_index_conflict_next(
  */
 GIT_EXTERN(void) git_index_conflict_iterator_free(
 	git_index_conflict_iterator *iterator);
+
+/**
+ * Look up an index extension by its signature
+ *
+ * @param out the extension's data (not including the header)
+ * @param index an existing index object
+ * @param signature the 4 character signature of the desired extension
+ * @return 0 (no error), GIT_ENOTFOUND (extension not present),
+ *         or an error code
+ */
+GIT_EXTERN(int) git_index_extension_lookup(
+	git_buf *out,
+	git_index *index,
+	const char *signature);
+
+/**
+ * Add an extension to the index
+ *
+ * @param index an existing index object
+ * @param signature the 4 character signature of the desired extension
+ * @param data the contents of the extension (not including the header)
+ * @param data_len the length of the data
+ * @return 0 (no error), GIT_EEXISTS (extension already present),
+ *         or an error code
+ */
+GIT_EXTERN(int) git_index_extension_add(
+	git_index *index,
+	const char *signature,
+	const char *data,
+	size_t data_len);
+
+/**
+ * Remove an index extension by its signature
+ *
+ * @param index an existing index object
+ * @param signature the 4 character signature of the desired extension
+ * @return 0 (no error), GIT_ENOTFOUND (extension not present),
+ *         or an error code
+ */
+GIT_EXTERN(int) git_index_extension_remove(
+	git_index *index,
+	const char *signature);
 
 /** @} */
 GIT_END_DECL

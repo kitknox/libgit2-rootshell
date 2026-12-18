@@ -10,7 +10,7 @@ OUT_DIR="$BUILD_ROOT/libgit2.xcframework"
 ZIP_PATH="$BUILD_ROOT/libgit2.xcframework.zip"
 RELEASE_NOTES="$BUILD_ROOT/release.md"
 MODULE_MAP="$ROOT_DIR/apple/include/module.modulemap"
-EXPECTED_SOURCE_REVISION="885ad64e444de9479043c0ebb2d1c9e02a9e750c"
+EXPECTED_SOURCE_REVISION="b8daf342ed4303f3d6d91255ffc2cde9bfe0f786"
 
 MIN_IOS_VERSION="18.0"
 MIN_CATALYST_VERSION="18.0"
@@ -165,7 +165,7 @@ checksum="$(swift package compute-checksum "$ZIP_PATH")"
 {
     printf '# libgit2-rootshell binary release\n\n'
     printf -- '- Package version: %s\n' "$PACKAGE_VERSION"
-    printf -- '- libgit2 version: 1.9.0\n'
+    printf -- '- libgit2 version: 2.0.0-rc.1\n'
     printf -- '- Tested source revision: `%s`\n' "$EXPECTED_SOURCE_REVISION"
     printf -- '- SwiftPM checksum: `%s`\n' "$checksum"
     printf -- '- Configuration: static, SecureTransport HTTPS, built-in compression and regex, threads enabled, SSH disabled\n'

@@ -9,7 +9,7 @@ fi
 
 script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 repo_root="$(dirname "$script_dir")"
-expected_source_revision="885ad64e444de9479043c0ebb2d1c9e02a9e750c"
+expected_source_revision="b8daf342ed4303f3d6d91255ffc2cde9bfe0f786"
 expected_origin="git@github.com:kitknox/libgit2-rootshell.git"
 temp_root=""
 

@@ -74,6 +74,9 @@ typedef struct {
 	git_checkout_perfdata perfdata;
 	git_hashset_str mkdir_pathcache;
 	git_attr_session attr_session;
+	git_vector tracked_names;
+	bool tracked_names_loaded;
+	bool tracked_names_icase;
 } checkout_data;
 
 typedef struct {
@@ -87,6 +90,30 @@ typedef struct {
 	             binary:1,
 	             submodule:1;
 } checkout_conflictdata;
+
+static int report_progress(checkout_data *data, const char *path)
+{
+	int error;
+
+	if (!data->opts.progress_cb)
+		return 0;
+
+	error = data->opts.progress_cb(
+		path, data->completed_steps, data->total_steps,
+		data->opts.progress_payload);
+
+	return git_error_set_after_callback_function(error, "git_checkout progress");
+}
+
+static int checkout_diff_progress(
+	const git_diff *diff,
+	const char *old_path,
+	const char *new_path,
+	void *payload)
+{
+	GIT_UNUSED(diff);
+	return report_progress(payload, new_path ? new_path : old_path);
+}
 
 static int checkout_notify(
 	checkout_data *data,
@@ -157,7 +184,7 @@ GIT_INLINE(bool) is_workdir_base_or_new(
 		git_oid__cmp(&newitem->id, workdir_id) == 0);
 }
 
-GIT_INLINE(bool) is_filemode_changed(git_filemode_t a, git_filemode_t b, int respect_filemode)
+GIT_INLINE(bool) is_filemode_changed(git_filemode_t a, git_filemode_t b, int respect_filemode, int respect_symlinks)
 {
 	/* If core.filemode = false, ignore links in the repository and executable bit changes */
 	if (!respect_filemode) {
@@ -168,6 +195,17 @@ GIT_INLINE(bool) is_filemode_changed(git_filemode_t a, git_filemode_t b, int res
 
 		a &= ~0111;
 		b &= ~0111;
+	}
+
+	/* If core.symlinks = false, symlinks are materialized as regular files via
+	 * git_futils_fake_symlink (see blob_content_to_link), so an index entry
+	 * with S_IFLNK vs. a workdir plain file is not a modification. Mirror what
+	 * diff_file already does via GIT_CONFIGMAP_SYMLINKS (issue #7363). */
+	if (!respect_symlinks) {
+		if (a == S_IFLNK)
+			a = GIT_FILEMODE_BLOB;
+		if (b == S_IFLNK)
+			b = GIT_FILEMODE_BLOB;
 	}
 
 	return (a != b);
@@ -219,11 +257,11 @@ static bool checkout_is_workdir_modified(
 	    !git_index_entry_newer_than_index(ie, data->index) &&
 	    git_index_time_eq(&wditem->mtime, &ie->mtime) &&
 	    wditem->file_size == ie->file_size &&
-	    !is_filemode_changed(wditem->mode, ie->mode, data->respect_filemode)) {
+	    !is_filemode_changed(wditem->mode, ie->mode, data->respect_filemode, data->can_symlink)) {
 
 		/* The workdir is modified iff the index entry is modified */
 		return !is_workdir_base_or_new(&ie->id, baseitem, newitem) ||
-			is_filemode_changed(baseitem->mode, ie->mode, data->respect_filemode);
+			is_filemode_changed(baseitem->mode, ie->mode, data->respect_filemode, data->can_symlink);
 	}
 
 	/* depending on where base is coming from, we may or may not know
@@ -236,7 +274,7 @@ static bool checkout_is_workdir_modified(
 	if (S_ISDIR(wditem->mode))
 		return false;
 
-	if (is_filemode_changed(baseitem->mode, wditem->mode, data->respect_filemode))
+	if (is_filemode_changed(baseitem->mode, wditem->mode, data->respect_filemode, data->can_symlink))
 		return true;
 
 	if (git_diff__oid_for_entry(&oid, data->diff, wditem, wditem->mode, NULL) < 0)
@@ -684,6 +722,9 @@ static int checkout_action(
 	while (1) {
 		const git_index_entry *wd = *wditem;
 
+		if ((error = report_progress(data, wd ? wd->path : delta->new_file.path)) != 0)
+			return error;
+
 		if (!wd)
 			return checkout_action_no_wd(action, data, delta);
 
@@ -783,8 +824,12 @@ static int checkout_remaining_wd_items(
 {
 	int error = 0;
 
-	while (wd && !error)
+	while (wd && !error) {
+		if ((error = report_progress(data, wd->path)) != 0)
+			return error;
+
 		error = checkout_action_wd_only(data, workdir, &wd, spec);
+	}
 
 	if (error == GIT_ITEROVER)
 		error = 0;
@@ -1285,26 +1330,48 @@ static int checkout_get_remove_conflicts(
 	return checkout_conflicts_foreach(data, data->index, workdir, pathspec, checkout_conflict_append_remove, data);
 }
 
+GIT_INLINE(bool) checkout_path_is_valid(
+	git_repository *repo,
+	const char *path,
+	uint16_t mode)
+{
+	return git_path_is_valid(repo, path, mode,
+		GIT_PATH_REJECT_WORKDIR_DEFAULTS);
+}
+
+static int checkout_verify_path(
+	git_repository *repo,
+	const char *path,
+	uint16_t mode,
+	bool removal)
+{
+	if (checkout_path_is_valid(repo, path, mode))
+		return 0;
+
+	if (removal)
+		git_error_set(GIT_ERROR_CHECKOUT,
+			"cannot remove invalid path '%s'", path);
+	else
+		git_error_set(GIT_ERROR_CHECKOUT,
+			"cannot checkout to invalid path '%s'", path);
+
+	return -1;
+}
+
 static int checkout_verify_paths(
 	git_repository *repo,
 	int action,
 	git_diff_delta *delta)
 {
-	unsigned int flags = GIT_PATH_REJECT_WORKDIR_DEFAULTS;
+	if ((action & CHECKOUT_ACTION__REMOVE) &&
+	    checkout_verify_path(repo, delta->old_file.path,
+			delta->old_file.mode, true) < 0)
+		return -1;
 
-	if (action & CHECKOUT_ACTION__REMOVE) {
-		if (!git_path_is_valid(repo, delta->old_file.path, delta->old_file.mode, flags)) {
-			git_error_set(GIT_ERROR_CHECKOUT, "cannot remove invalid path '%s'", delta->old_file.path);
-			return -1;
-		}
-	}
-
-	if (action & ~CHECKOUT_ACTION__REMOVE) {
-		if (!git_path_is_valid(repo, delta->new_file.path, delta->new_file.mode, flags)) {
-			git_error_set(GIT_ERROR_CHECKOUT, "cannot checkout to invalid path '%s'", delta->new_file.path);
-			return -1;
-		}
-	}
+	if ((action & ~CHECKOUT_ACTION__REMOVE) &&
+	    checkout_verify_path(repo, delta->new_file.path,
+			delta->new_file.mode, false) < 0)
+		return -1;
 
 	return 0;
 }
@@ -1417,9 +1484,9 @@ static bool should_remove_existing(checkout_data *data)
 }
 
 #define MKDIR_NORMAL \
-	GIT_MKDIR_PATH | GIT_MKDIR_VERIFY_DIR
+	GIT_MKDIR_PATH | GIT_MKDIR_VERIFY_DIR | GIT_MKDIR_REMOVE_SYMLINKS
 #define MKDIR_REMOVE_EXISTING \
-	MKDIR_NORMAL | GIT_MKDIR_REMOVE_FILES | GIT_MKDIR_REMOVE_SYMLINKS
+	MKDIR_NORMAL | GIT_MKDIR_REMOVE_FILES
 
 static int checkout_mkdir(
 	checkout_data *data,
@@ -1446,8 +1513,21 @@ static int checkout_mkdir(
 	return error;
 }
 
+/*
+ * The mkdir cache remembers directories by name; once a directory or
+ * symlink has been removed, a cached name may now refer to a symlink
+ * (eg, a case-folding alias).
+ */
+static void checkout_mkdir_cache_clear(checkout_data *data)
+{
+	git_hashset_str_clear(&data->mkdir_pathcache);
+}
+
 static int mkpath2file(
-	checkout_data *data, const char *path, unsigned int mode)
+	checkout_data *data,
+	const char *path,
+	unsigned int mode,
+	bool create_new)
 {
 	struct stat st;
 	bool remove_existing = should_remove_existing(data);
@@ -1456,11 +1536,14 @@ static int mkpath2file(
 		GIT_MKDIR_SKIP_LAST;
 	int error;
 
-	if ((error = checkout_mkdir(
-			data, path, data->opts.target_directory, mode, flags)) < 0)
+	GIT_ASSERT(strncmp(path,
+		data->target_path.ptr, data->target_len) == 0);
+
+	if ((error = checkout_mkdir(data, path + data->target_len,
+			data->opts.target_directory, mode, flags)) < 0)
 		return error;
 
-	if (remove_existing) {
+	if (remove_existing && !create_new) {
 		data->perfdata.stat_calls++;
 
 		if (p_lstat(path, &st) == 0) {
@@ -1471,6 +1554,9 @@ static int mkpath2file(
 			 * to).  Remove the similarly named file to write the new.
 			 */
 			error = git_futils_rmdir_r(path, NULL, GIT_RMDIR_REMOVE_FILES);
+
+			if (!S_ISREG(st.st_mode))
+				checkout_mkdir_cache_clear(data);
 		} else if (errno != ENOENT) {
 			git_error_set(GIT_ERROR_OS, "failed to stat '%s'", path);
 			return GIT_EEXISTS;
@@ -1523,7 +1609,8 @@ static int blob_content_to_file(
 	git_blob *blob,
 	const char *path,
 	const char *hint_path,
-	mode_t entry_filemode)
+	mode_t entry_filemode,
+	bool create_new)
 {
 	int flags = data->opts.file_open_flags;
 	mode_t file_mode = data->opts.file_mode ?
@@ -1537,11 +1624,14 @@ static int blob_content_to_file(
 
 	GIT_ASSERT(hint_path != NULL);
 
-	if ((error = mkpath2file(data, path, data->opts.dir_mode)) < 0)
+	if ((error = mkpath2file(data, path, data->opts.dir_mode,
+			create_new)) < 0)
 		return error;
 
 	if (flags <= 0)
 		flags = O_CREAT | O_TRUNC | O_WRONLY;
+	if (create_new)
+		flags = (flags & ~O_TRUNC) | O_CREAT | O_EXCL;
 	if (!(mode = file_mode))
 		mode = GIT_FILEMODE_BLOB;
 
@@ -1597,12 +1687,14 @@ static int blob_content_to_link(
 	checkout_data *data,
 	struct stat *st,
 	git_blob *blob,
-	const char *path)
+	const char *path,
+	bool create_new)
 {
 	git_str linktarget = GIT_STR_INIT;
 	int error;
 
-	if ((error = mkpath2file(data, path, data->opts.dir_mode)) < 0)
+	if ((error = mkpath2file(data, path, data->opts.dir_mode,
+			create_new)) < 0)
 		return error;
 
 	if ((error = git_blob__getbuf(&linktarget, blob)) < 0)
@@ -1611,6 +1703,9 @@ static int blob_content_to_link(
 	if (data->can_symlink) {
 		if ((error = p_symlink(git_str_cstr(&linktarget), path)) < 0)
 			git_error_set(GIT_ERROR_OS, "could not create symlink %s", path);
+	} else if (create_new) {
+		error = git_futils_writebuffer(&linktarget, path,
+			O_CREAT | O_EXCL | O_WRONLY, 0644);
 	} else {
 		error = git_futils_fake_symlink(git_str_cstr(&linktarget), path);
 	}
@@ -1714,14 +1809,10 @@ static int checkout_submodule(
 	return checkout_submodule_update_index(data, file);
 }
 
-static void report_progress(
-	checkout_data *data,
-	const char *path)
+static int report_completed_step(checkout_data *data, const char *path)
 {
-	if (data->opts.progress_cb)
-		data->opts.progress_cb(
-			path, data->completed_steps, data->total_steps,
-			data->opts.progress_payload);
+	data->completed_steps++;
+	return report_progress(data, path);
 }
 
 static int checkout_safe_for_update_only(
@@ -1754,7 +1845,8 @@ static int checkout_write_content(
 	const char *full_path,
 	const char *hint_path,
 	unsigned int mode,
-	struct stat *st)
+	struct stat *st,
+	bool create_new)
 {
 	int error = 0;
 	git_blob *blob;
@@ -1763,9 +1855,11 @@ static int checkout_write_content(
 		return error;
 
 	if (S_ISLNK(mode))
-		error = blob_content_to_link(data, st, blob, full_path);
+		error = blob_content_to_link(data, st, blob, full_path,
+			create_new);
 	else
-		error = blob_content_to_file(data, st, blob, full_path, hint_path, mode);
+		error = blob_content_to_file(data, st, blob, full_path,
+			hint_path, mode, create_new);
 
 	git_blob_free(blob);
 
@@ -1803,7 +1897,8 @@ static int checkout_blob(
 	}
 
 	error = checkout_write_content(
-		data, &file->id, fullpath->ptr, file->path, file->mode, &st);
+		data, &file->id, fullpath->ptr, file->path, file->mode, &st,
+		false);
 
 	/* update the index unless prevented */
 	if (!error && (data->strategy & GIT_CHECKOUT_DONT_UPDATE_INDEX) == 0)
@@ -1816,6 +1911,64 @@ static int checkout_blob(
 	return error;
 }
 
+/*
+ * Like git, skip removing a path when a leading directory is a symlink:
+ * removing it would follow the link and modify its target instead.
+ */
+static int checkout_has_symlinked_parent(
+	bool *out, checkout_data *data, const char *path)
+{
+	const char *slash;
+	struct stat st;
+	int error = 0;
+
+	*out = false;
+
+	for (slash = strchr(path, '/');
+	     slash && slash[1];
+	     slash = strchr(slash + 1, '/')) {
+		git_str_truncate(&data->target_path, data->target_len);
+
+		if ((error = git_str_put(&data->target_path,
+				path, (size_t)(slash - path))) < 0)
+			break;
+
+		data->perfdata.stat_calls++;
+
+		if (p_lstat(data->target_path.ptr, &st) < 0)
+			break;
+
+		if (S_ISLNK(st.st_mode)) {
+			*out = true;
+			break;
+		}
+
+		if (!S_ISDIR(st.st_mode))
+			break;
+	}
+
+	git_str_truncate(&data->target_path, data->target_len);
+	return error;
+}
+
+static int checkout_remove_path(
+	checkout_data *data, const char *path, uint32_t flags)
+{
+	git_str *fullpath;
+	bool symlinked;
+
+	if (checkout_has_symlinked_parent(&symlinked, data, path) < 0)
+		return -1;
+
+	if (symlinked)
+		return 0;
+
+	if (checkout_target_fullpath(&fullpath, data, NULL) < 0)
+		return -1;
+
+	return git_futils_rmdir_r(path, fullpath->ptr, flags);
+}
+
 static int checkout_remove_the_old(
 	unsigned int *actions,
 	checkout_data *data)
@@ -1824,26 +1977,22 @@ static int checkout_remove_the_old(
 	git_diff_delta *delta;
 	const char *str;
 	size_t i;
-	git_str *fullpath;
 	uint32_t flg = GIT_RMDIR_EMPTY_PARENTS |
 		GIT_RMDIR_REMOVE_FILES | GIT_RMDIR_REMOVE_BLOCKERS;
 
 	if (data->opts.checkout_strategy & GIT_CHECKOUT_SKIP_LOCKED_DIRECTORIES)
 		flg |= GIT_RMDIR_SKIP_NONEMPTY;
 
-	if (checkout_target_fullpath(&fullpath, data, NULL) < 0)
-		return -1;
-
 	git_vector_foreach(&data->diff->deltas, i, delta) {
 		if (actions[i] & CHECKOUT_ACTION__REMOVE) {
-			error = git_futils_rmdir_r(
-				delta->old_file.path, fullpath->ptr, flg);
+			error = checkout_remove_path(
+				data, delta->old_file.path, flg);
 
 			if (error < 0)
 				return error;
 
-			data->completed_steps++;
-			report_progress(data, delta->old_file.path);
+			if ((error = report_completed_step(data, delta->old_file.path)) != 0)
+				return error;
 
 			if ((actions[i] & CHECKOUT_ACTION__UPDATE_BLOB) == 0 &&
 				(data->strategy & GIT_CHECKOUT_DONT_UPDATE_INDEX) == 0 &&
@@ -1855,12 +2004,12 @@ static int checkout_remove_the_old(
 	}
 
 	git_vector_foreach(&data->removes, i, str) {
-		error = git_futils_rmdir_r(str, fullpath->ptr, flg);
+		error = checkout_remove_path(data, str, flg);
 		if (error < 0)
 			return error;
 
-		data->completed_steps++;
-		report_progress(data, str);
+		if ((error = report_completed_step(data, str)) != 0)
+			return error;
 
 		if ((data->strategy & GIT_CHECKOUT_DONT_UPDATE_INDEX) == 0 &&
 			data->index != NULL)
@@ -1885,19 +2034,17 @@ static int checkout_create_the_new(
 
 	git_vector_foreach(&data->diff->deltas, i, delta) {
 		if (actions[i] & CHECKOUT_ACTION__UPDATE_BLOB && !S_ISLNK(delta->new_file.mode)) {
-			if ((error = checkout_blob(data, &delta->new_file)) < 0)
+			if ((error = checkout_blob(data, &delta->new_file)) < 0 ||
+				(error = report_completed_step(data, delta->new_file.path)) != 0)
 				return error;
-			data->completed_steps++;
-			report_progress(data, delta->new_file.path);
 		}
 	}
 
 	git_vector_foreach(&data->diff->deltas, i, delta) {
 		if (actions[i] & CHECKOUT_ACTION__UPDATE_BLOB && S_ISLNK(delta->new_file.mode)) {
-			if ((error = checkout_blob(data, &delta->new_file)) < 0)
+			if ((error = checkout_blob(data, &delta->new_file)) < 0 ||
+				(error = report_completed_step(data, delta->new_file.path)) != 0)
 				return error;
-			data->completed_steps++;
-			report_progress(data, delta->new_file.path);
 		}
 	}
 
@@ -1917,8 +2064,8 @@ static int checkout_create_submodules(
 			if (error < 0)
 				return error;
 
-			data->completed_steps++;
-			report_progress(data, delta->new_file.path);
+			if ((error = report_completed_step(data, delta->new_file.path)) != 0)
+				return error;
 		}
 	}
 
@@ -1954,17 +2101,215 @@ static int conflict_entry_name(
 	return 0;
 }
 
-static int checkout_path_suffixed(git_str *path, const char *suffix)
+GIT_INLINE(bool) checkout_label_char_is_flattened(char c)
 {
-	size_t path_len;
+	if (c == '/')
+		return true;
+
+#ifdef GIT_WIN32
+	if ((unsigned char)c < 32)
+		return true;
+
+	switch (c) {
+	case '\\':
+	case '<':
+	case '>':
+	case ':':
+	case '"':
+	case '|':
+	case '?':
+	case '*':
+		return true;
+	}
+#endif
+
+	return false;
+}
+
+static int checkout_tracked_cmp(const void *a, const void *b)
+{
+	return strcmp(a, b);
+}
+
+static int checkout_tracked_add_index(
+	checkout_data *data, git_index *index)
+{
+	const git_index_entry *entry;
+	size_t i, j, len;
+	char *name;
+
+	for (i = 0; (entry = git_index_get_byindex(index, i)) != NULL; i++) {
+		len = strlen(entry->path);
+
+		if ((name = git__malloc(len + 1)) == NULL)
+			return -1;
+
+		for (j = 0; j < len; j++)
+			name[j] = data->tracked_names_icase ?
+				(char)git__tolower(entry->path[j]) : entry->path[j];
+		name[len] = '\0';
+
+		if (git_vector_insert(&data->tracked_names, name) < 0) {
+			git__free(name);
+			return -1;
+		}
+	}
+
+	return 0;
+}
+
+/*
+ * Collect the paths that this checkout knows about, in every index
+ * and at every stage. Case is folded once for the whole checkout,
+ * if any of the indexes or the configuration ignore case, instead of
+ * trusting the flag on each index: the in-memory index that a merge
+ * checks out doesn't carry core.ignorecase.
+ */
+static int checkout_tracked_names_load(checkout_data *data)
+{
+	git_index *target = git_iterator_index(data->target);
+	int ignorecase = 0;
+
+	if (data->tracked_names_loaded)
+		return 0;
+
+	if (git_repository__configmap_lookup(&ignorecase,
+			data->repo, GIT_CONFIGMAP_IGNORECASE) < 0) {
+		git_error_clear();
+		ignorecase = 0;
+	}
+
+	data->tracked_names_icase = ignorecase ||
+		git_iterator_ignore_case(data->target) ||
+		(target && target->ignore_case) ||
+		(data->index && data->index->ignore_case);
+
+	if (git_vector_init(&data->tracked_names, 0, checkout_tracked_cmp) < 0)
+		return -1;
+
+	data->tracked_names_loaded = true;
+
+	if (target && checkout_tracked_add_index(data, target) < 0)
+		return -1;
+
+	if (data->index && data->index != target &&
+	    checkout_tracked_add_index(data, data->index) < 0)
+		return -1;
+
+	git_vector_sort(&data->tracked_names);
+	return 0;
+}
+
+static int checkout_path_is_tracked(
+	bool *tracked, checkout_data *data, const char *path)
+{
+	size_t path_len = strlen(path), pos, i;
+	const char *name;
+	char *key;
+	int error;
+
+	*tracked = false;
+
+	if ((error = checkout_tracked_names_load(data)) < 0)
+		return error;
+
+	if ((key = git__malloc(path_len + 1)) == NULL)
+		return -1;
+
+	for (i = 0; i < path_len; i++)
+		key[i] = data->tracked_names_icase ?
+			(char)git__tolower(path[i]) : path[i];
+	key[path_len] = '\0';
+
+	git_vector_bsearch(&pos, &data->tracked_names, key);
+
+	for (; pos < data->tracked_names.length; pos++) {
+		name = git_vector_get(&data->tracked_names, pos);
+
+		if (strncmp(name, key, path_len) != 0)
+			break;
+
+		if (name[path_len] == '\0' || name[path_len] == '/') {
+			*tracked = true;
+			break;
+		}
+	}
+
+	git__free(key);
+	return 0;
+}
+
+static int checkout_path_suffixed(
+	git_str *path,
+	size_t relative_start,
+	checkout_data *data,
+	const char *suffix,
+	uint16_t mode)
+{
+	size_t suffix_start, path_len, pos;
 	int i = 0, error = 0;
 
-	if ((error = git_str_putc(path, '~')) < 0 || (error = git_str_puts(path, suffix)) < 0)
-		return -1;
+	GIT_ASSERT(relative_start <= git_str_len(path));
+
+	if ((error = git_str_putc(path, '~')) < 0)
+		return error;
+
+	suffix_start = git_str_len(path);
+
+	if ((error = git_str_puts(path, suffix)) < 0)
+		return error;
 
 	path_len = git_str_len(path);
 
-	while (git_fs_path_exists(git_str_cstr(path)) && i < INT_MAX) {
+	for (pos = suffix_start; pos < path_len; pos++) {
+		if (checkout_label_char_is_flattened(path->ptr[pos]))
+			path->ptr[pos] = '_';
+	}
+
+#ifdef GIT_WIN32
+	/* Windows drops trailing dots and spaces from filenames */
+	for (pos = path_len; pos > suffix_start; pos--) {
+		if (path->ptr[pos - 1] != '.' && path->ptr[pos - 1] != ' ')
+			break;
+
+		path->ptr[pos - 1] = '_';
+	}
+#endif
+
+	while (i < INT_MAX) {
+		struct stat st;
+		bool taken;
+
+		if ((error = git_path_validate_str_length(data->repo, path)) < 0 ||
+		    (error = checkout_path_is_tracked(&taken, data,
+				path->ptr + relative_start)) < 0)
+			return error;
+
+		if (!taken) {
+			data->perfdata.stat_calls++;
+
+			if (p_lstat(path->ptr, &st) == 0) {
+				taken = true;
+			} else if (errno == ENOENT || errno == ENOTDIR) {
+				taken = false;
+			} else {
+				git_error_set(GIT_ERROR_OS,
+					"failed to stat '%s'", path->ptr);
+				return -1;
+			}
+		}
+
+		if (!taken) {
+			if (checkout_path_is_valid(data->repo,
+					path->ptr + relative_start, mode))
+				return 0;
+
+			/* Only the name itself can be fixed by a suffix */
+			if (i > 0)
+				return checkout_verify_path(data->repo,
+					path->ptr + relative_start, mode, false);
+		}
+
 		git_str_truncate(path, path_len);
 
 		if ((error = git_str_putc(path, '_')) < 0 ||
@@ -1974,14 +2319,10 @@ static int checkout_path_suffixed(git_str *path, const char *suffix)
 		i++;
 	}
 
-	if (i == INT_MAX) {
-		git_str_truncate(path, path_len);
+	git_str_truncate(path, path_len);
 
-		git_error_set(GIT_ERROR_CHECKOUT, "could not write '%s': working directory file exists", path->ptr);
-		return GIT_EEXISTS;
-	}
-
-	return 0;
+	git_error_set(GIT_ERROR_CHECKOUT, "could not write '%s': working directory file exists", path->ptr);
+	return GIT_EEXISTS;
 }
 
 static int checkout_write_entry(
@@ -1992,6 +2333,7 @@ static int checkout_write_entry(
 	const char *hint_path = NULL, *suffix;
 	git_str *fullpath;
 	struct stat st;
+	bool suffixed = false;
 	int error;
 
 	GIT_ASSERT(side == conflict->ours || side == conflict->theirs);
@@ -2000,6 +2342,7 @@ static int checkout_write_entry(
 		return -1;
 
 	if ((conflict->name_collision || conflict->directoryfile) &&
+		!S_ISGITLINK(side->mode) &&
 		(data->strategy & GIT_CHECKOUT_USE_OURS) == 0 &&
 		(data->strategy & GIT_CHECKOUT_USE_THEIRS) == 0) {
 
@@ -2010,8 +2353,11 @@ static int checkout_write_entry(
 			suffix = data->opts.their_label ? data->opts.their_label :
 				"theirs";
 
-		if (checkout_path_suffixed(fullpath, suffix) < 0)
-			return -1;
+		if ((error = checkout_path_suffixed(fullpath,
+				data->target_len, data, suffix, side->mode)) < 0)
+			return error;
+
+		suffixed = true;
 	}
 
 	hint_path = side->path;
@@ -2022,7 +2368,8 @@ static int checkout_write_entry(
 
 	if (!S_ISGITLINK(side->mode))
 		return checkout_write_content(data,
-					      &side->id, fullpath->ptr, hint_path, side->mode, &st);
+					      &side->id, fullpath->ptr, hint_path, side->mode, &st,
+					      suffixed);
 
 	return 0;
 }
@@ -2041,6 +2388,7 @@ static int checkout_write_entries(
 
 static int checkout_merge_path(
 	git_str *out,
+	bool *suffixed,
 	checkout_data *data,
 	checkout_conflictdata *conflict,
 	git_merge_file_result *result)
@@ -2052,6 +2400,8 @@ static int checkout_merge_path(
 	    (error = git_path_validate_str_length(data->repo, out)) < 0)
 		return error;
 
+	*suffixed = false;
+
 	/* Most conflicts simply use the filename in the index */
 	if (!conflict->name_collision)
 		return 0;
@@ -2061,9 +2411,11 @@ static int checkout_merge_path(
 	their_label_raw = data->opts.their_label ? data->opts.their_label : "theirs";
 	suffix = strcmp(result->path, conflict->ours->path) == 0 ? our_label_raw : their_label_raw;
 
-	if ((error = checkout_path_suffixed(out, suffix)) < 0)
+	if ((error = checkout_path_suffixed(out, data->target_len,
+			data, suffix, result->mode)) < 0)
 		return error;
 
+	*suffixed = true;
 	return 0;
 }
 
@@ -2079,6 +2431,7 @@ static int checkout_write_merge(
 	git_filebuf output = GIT_FILEBUF_INIT;
 	git_filter_list *fl = NULL;
 	git_filter_session filter_session = GIT_FILTER_SESSION_INIT;
+	bool suffixed;
 	int error = 0;
 
 	if (data->opts.checkout_strategy & GIT_CHECKOUT_CONFLICT_STYLE_DIFF3)
@@ -2120,7 +2473,8 @@ static int checkout_write_merge(
 		goto done;
 	}
 
-	if ((error = checkout_merge_path(&path_workdir, data, conflict, &result)) < 0)
+	if ((error = checkout_merge_path(&path_workdir, &suffixed,
+			data, conflict, &result)) < 0)
 		goto done;
 
 	if ((data->strategy & GIT_CHECKOUT_UPDATE_ONLY) != 0 &&
@@ -2144,8 +2498,14 @@ static int checkout_write_merge(
 		out_data.size = result.len;
 	}
 
-	if ((error = mkpath2file(data, path_workdir.ptr, data->opts.dir_mode)) < 0 ||
-		(error = git_filebuf_open(&output, git_str_cstr(&path_workdir), GIT_FILEBUF_DO_NOT_BUFFER, result.mode)) < 0 ||
+	if ((error = mkpath2file(data, path_workdir.ptr, data->opts.dir_mode,
+			suffixed)) < 0)
+		goto done;
+
+	if (suffixed)
+		error = git_futils_writebuffer(&out_data, path_workdir.ptr,
+			O_CREAT | O_EXCL | O_WRONLY, result.mode);
+	else if ((error = git_filebuf_open(&output, git_str_cstr(&path_workdir), GIT_FILEBUF_DO_NOT_BUFFER, result.mode)) < 0 ||
 		(error = git_filebuf_write(&output, out_data.ptr, out_data.size)) < 0 ||
 		(error = git_filebuf_commit(&output)) < 0)
 		goto done;
@@ -2267,10 +2627,11 @@ static int checkout_create_conflicts(checkout_data *data)
 		if (error)
 			break;
 
-		data->completed_steps++;
-		report_progress(data,
+		error = report_completed_step(data,
 			conflict->ours ? conflict->ours->path :
 			(conflict->theirs ? conflict->theirs->path : conflict->ancestor->path));
+		if (error)
+			break;
 	}
 
 	return error;
@@ -2279,13 +2640,15 @@ static int checkout_create_conflicts(checkout_data *data)
 static int checkout_remove_conflicts(checkout_data *data)
 {
 	const char *conflict;
+	int error;
 	size_t i;
 
 	git_vector_foreach(&data->remove_conflicts, i, conflict) {
 		if (git_index_conflict_remove(data->index, conflict) < 0)
 			return -1;
 
-		data->completed_steps++;
+		if ((error = report_completed_step(data, conflict)) != 0)
+			return error;
 	}
 
 	return 0;
@@ -2346,6 +2709,7 @@ static void checkout_data_clear(checkout_data *data)
 	data->index = NULL;
 
 	git_hashset_str_dispose(&data->mkdir_pathcache);
+	git_vector_dispose_deep(&data->tracked_names);
 
 	git_attr_session__free(&data->attr_session);
 }
@@ -2585,6 +2949,10 @@ int git_checkout_iterator(
 		diff_opts.flags |= GIT_DIFF_DISABLE_PATHSPEC_MATCH;
 	if (data.opts.paths.count > 0)
 		diff_opts.pathspec = data.opts.paths;
+	if (data.opts.progress_cb) {
+		diff_opts.progress_cb = checkout_diff_progress;
+		diff_opts.payload = &data;
+	}
 
 	/* set up iterators */
 
@@ -2627,7 +2995,7 @@ int git_checkout_iterator(
 	 * every possible update that might need to be made.
 	 */
 	if ((error = git_diff__from_iterators(
-			&data.diff, data.repo, baseline, target, &diff_opts)) < 0)
+			&data.diff, data.repo, baseline, target, &diff_opts)) != 0)
 		goto cleanup;
 
 	/* Loop through diff (and working directory iterator) building a list of
@@ -2646,29 +3014,31 @@ int git_checkout_iterator(
 		counts[CHECKOUT_ACTION__UPDATE_SUBMODULE] +
 		counts[CHECKOUT_ACTION__UPDATE_CONFLICT];
 
-	report_progress(&data, NULL); /* establish 0 baseline */
+	/* Establish a baseline before applying any updates. */
+	if ((error = report_progress(&data, NULL)) != 0)
+		goto cleanup;
 
 	/* To deal with some order dependencies, perform remaining checkout
 	 * in three passes: removes, then update blobs, then update submodules.
 	 */
 	if (counts[CHECKOUT_ACTION__REMOVE] > 0 &&
-		(error = checkout_remove_the_old(actions, &data)) < 0)
+		(error = checkout_remove_the_old(actions, &data)) != 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__REMOVE_CONFLICT] > 0 &&
-		(error = checkout_remove_conflicts(&data)) < 0)
+		(error = checkout_remove_conflicts(&data)) != 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__UPDATE_BLOB] > 0 &&
-		(error = checkout_create_the_new(actions, &data)) < 0)
+		(error = checkout_create_the_new(actions, &data)) != 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__UPDATE_SUBMODULE] > 0 &&
-		(error = checkout_create_submodules(actions, &data)) < 0)
+		(error = checkout_create_submodules(actions, &data)) != 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__UPDATE_CONFLICT] > 0 &&
-		(error = checkout_create_conflicts(&data)) < 0)
+		(error = checkout_create_conflicts(&data)) != 0)
 		goto cleanup;
 
 	if (data.index != git_iterator_index(target) &&

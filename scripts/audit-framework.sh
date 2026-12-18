@@ -18,6 +18,10 @@ EXPECTED_SYMBOLS=(
     git_libgit2_shutdown
     git_libgit2_version
     git_repository_open
+    git_status_workdir
+    git_status_entrycount
+    git_status_byindex
+    git_status_free
     git_transport_register
 )
 
@@ -71,7 +75,7 @@ for expected_slice in "${EXPECTED_SLICES[@]}"; do
         grep -q " _${symbol}$" <<<"$symbols" || { echo "error: $slice does not export $symbol" >&2; exit 1; }
     done
 
-    grep -q '#define LIBGIT2_VERSION           "1.9.0"' "$headers/libgit2/git2/version.h" || {
+    grep -Fq '#define LIBGIT2_VERSION           "2.0.0-rc.1"' "$headers/libgit2/git2/version.h" || {
         echo "error: unexpected libgit2 version in $slice" >&2
         exit 1
     }

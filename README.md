@@ -6,10 +6,10 @@ libgit2 source already tested by rootshell as a public Swift binary package and
 does not automatically track later upstream changes.
 
 - Tested upstream revision:
-  [`885ad64e444de9479043c0ebb2d1c9e02a9e750c`](https://github.com/libgit2/libgit2/commit/885ad64e444de9479043c0ebb2d1c9e02a9e750c)
-- Reported libgit2 version: 1.9.0
+  [`b8daf342ed4303f3d6d91255ffc2cde9bfe0f786`](https://github.com/libgit2/libgit2/commit/b8daf342ed4303f3d6d91255ffc2cde9bfe0f786)
+- Reported libgit2 version: 2.0.0-rc.1
 - Swift product and Clang module: `libgit2`
-- Package release: `0.1.3`
+- Package release: `0.1.7`
 
 The Apple build preserves rootshell's existing configuration: libgit2 is a
 static library, HTTPS uses SecureTransport, compression and regular-expression
@@ -22,19 +22,17 @@ disabled because rootshell registers its own smart SSH transport.
 - Mac Catalyst 18 or later: arm64 and x86_64
 - visionOS 26 or later: arm64 device and arm64 simulator
 
-The static archives are wrapped as framework bundles inside the XCFramework.
-This keeps `libgit2` headers and its Clang module map scoped to the framework
-instead of merging them into another static library's flat header directory.
+Each XCFramework slice contains a static library and a namespaced
+`Headers/libgit2` directory with the Clang module map.
 
 ## Swift Package Manager
 
-Add this repository with an exact dependency on `0.1.3`, then link the
-`libgit2` product:
+Link the `libgit2` product with this dependency:
 
 ```swift
 .package(
     url: "https://github.com/kitknox/libgit2-rootshell.git",
-    exact: "0.1.3"
+    exact: "0.1.7"
 )
 ```
 
@@ -57,7 +55,7 @@ and release notes remain under the ignored `.build` directory.
 Release maintainers publish a clean build with:
 
 ```bash
-./scripts/release.sh v0.1.3
+./scripts/release.sh v0.1.7
 ```
 
 The release script checks out the tested upstream revision in a detached
